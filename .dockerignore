@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!common/
+!server/
+**/__pycache__
+**/*.py[cod]

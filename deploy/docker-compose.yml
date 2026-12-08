@@ -1,0 +1,29 @@
+services:
+  server:
+    build: ..
+    image: komunikator-server
+    restart: unless-stopped
+    volumes:
+      - server-data:/data
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2.11
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Wpisz domenę serwera do pliku .env (DOMAIN=...)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  server-data:
+  caddy-data:
+  caddy-config:
