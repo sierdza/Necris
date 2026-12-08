@@ -1,0 +1,19 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff (linter)
+        entry: ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff (format)
+        entry: ruff format --check
+        language: system
+        types: [python]
+      - id: pytest
+        name: pytest (all tests)
+        entry: pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

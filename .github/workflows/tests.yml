@@ -1,0 +1,196 @@
+name: Testy
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Wersja wydania, np. v1.0 (puste = bez wydania)"
+        required: false
+        default: ""
+
+jobs:
+  tests:
+    name: Testy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Biblioteki systemowe Qt i Qt Multimedia (tylko Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libva2 libva-drm2 libva-x11-2 libvdpau1 libpulse0
+
+      - name: Instalacja projektu
+        run: pip install -e ".[server,client,dev]"
+
+      - name: Czy Qt Multimedia ma wszystkie biblioteki (tylko Linux)
+        if: runner.os == 'Linux'
+        run: |
+          qt=$(python -c "import os, PySide6; print(os.path.dirname(PySide6.__file__))")
+          missing=$(ldd "$qt"/Qt/lib/libQt6Multimedia*.so* "$qt"/Qt/plugins/multimedia/*.so \
+            "$qt"/QtMultimedia*.so | grep "not found" | sort -u || true)
+          if [ -n "$missing" ]; then echo "Brakujące biblioteki:"; echo "$missing"; exit 1; fi
+
+      - name: Linter (ruff)
+        run: ruff check .
+
+      - name: Formatowanie (ruff)
+        run: ruff format --check .
+
+      - name: Testy (pytest)
+        run: pytest -v
+        env:
+          LAYOUT_SCREENSHOTS_DIR: ${{ runner.temp }}/zrzuty
+
+      - name: Zrzuty ekranu okien
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zrzuty-${{ matrix.os }}
+          path: ${{ runner.temp }}/zrzuty
+          if-no-files-found: ignore
+          retention-days: 14
+
+  docker:
+    name: Docker (serwer + Caddy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Biblioteki systemowe Qt (pytest-qt ładuje Qt przy każdym uruchomieniu)
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libva2 libva-drm2 libva-x11-2 libvdpau1 libpulse0
+
+      - name: Instalacja projektu
+        run: pip install -e ".[server,client,dev]"
+
+      - name: Budowa obrazu serwera
+        run: docker build -t komunikator-server .
+
+      - name: Testy wdrożenia (docker compose)
+        run: pytest -v tests/test_docker.py tests/test_deploy.py
+        env:
+          DOCKER_TESTS: "1"
+
+  exe:
+    name: Necris.exe (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalacja (aplikacja + PyInstaller)
+        run: pip install ".[client,build]"
+
+      - name: Budowa Necris.exe
+        run: python -m tools.build_exe
+
+      - name: Test samoczynny zbudowanego pliku
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "raport-exe.txt"
+          $process = Start-Process -FilePath "dist\Necris.exe" `
+            -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          Get-Content $report
+          if ($process.ExitCode -ne 0) { throw "Kod wyjścia: $($process.ExitCode)" }
+          if ((Get-Content $report)[-1] -ne "OK") { throw "Test samoczynny nie przeszedł" }
+          Get-Item "dist\Necris.exe" | Select-Object Name, Length
+
+      - name: Necris.exe do pobrania
+        uses: actions/upload-artifact@v4
+        with:
+          name: necris-exe
+          path: dist/Necris.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  app:
+    name: Necris.app (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalacja (aplikacja + PyInstaller)
+        run: pip install ".[client,build]"
+
+      - name: Budowa Necris.app
+        run: python -m tools.build_exe
+
+      - name: Test samoczynny zbudowanej paczki
+        run: |
+          report="$RUNNER_TEMP/raport-app.txt"
+          dist/Necris.app/Contents/MacOS/Necris --self-test "$report"
+          cat "$report"
+          test "$(tail -n 1 "$report")" = "OK"
+
+      - name: Spakowanie do Necris-macOS.zip
+        run: |
+          ditto -c -k --keepParent dist/Necris.app dist/Necris-macOS.zip
+          ls -l dist/Necris-macOS.zip
+
+      - name: Necris-macOS.zip do pobrania
+        uses: actions/upload-artifact@v4
+        with:
+          name: necris-macos
+          path: dist/Necris-macOS.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Wydanie (Release)
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
+    needs: [tests, docker, exe, app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: necris-exe
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: necris-macos
+
+      - name: Utworzenie wydania z Necris.exe i Necris-macOS.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release || github.ref_name }}
+        run: >
+          gh release create "$VERSION" Necris.exe Necris-macOS.zip
+          --repo "$GITHUB_REPOSITORY"
+          --target "$GITHUB_SHA"
+          --title "Necris $VERSION"
+          --generate-notes

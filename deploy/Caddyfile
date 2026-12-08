@@ -1,0 +1,28 @@
+{
+	log {
+		output stderr
+		format filter {
+			wrap console
+			fields {
+				remote_ip delete
+				remote_port delete
+				client_ip delete
+				remote delete
+				remote_addr delete
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+				request>tls delete
+				request>uri delete
+			}
+		}
+	}
+}
+
+{$DOMAIN} {
+	reverse_proxy server:8000 {
+		header_up -X-Forwarded-For
+		header_up -X-Real-IP
+	}
+}

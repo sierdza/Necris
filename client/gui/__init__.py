@@ -1,0 +1,1 @@
+"""Client windows (PySide6)."""
